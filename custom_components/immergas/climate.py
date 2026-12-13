@@ -12,6 +12,7 @@ from homeassistant.components.climate import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -41,10 +42,21 @@ async def async_setup_entry(
     data        = hass.data[DOMAIN][entry.entry_id]
     coordinators = data["coordinators"]
     client      = data["client"]
-    entities = [
-        ImmergasClimate(coordinator, client)
-        for coordinator in coordinators
-    ]
+    registry = dr.async_get(hass)
+    gateway_ids = {}
+    entities = []
+    for coordinator in coordinators:
+        thing_id = coordinator.thing_id
+        if thing_id not in gateway_ids:
+            gateway = registry.async_get_or_create(
+                config_entry_id=entry.entry_id,
+                identifiers={(DOMAIN, thing_id)},
+                name=f"Immergas {coordinator.device_name}",
+                manufacturer="Immergas",
+                model="Smartech Plus",
+            )
+            gateway_ids[thing_id] = gateway.id
+        entities.append(ImmergasClimate(coordinator, client, gateway_ids[thing_id]))
     _LOGGER.debug("Immergas climate platform adding %s climate entit(y/ies)", len(entities))
     for entity in entities:
         _LOGGER.debug(
@@ -61,7 +73,7 @@ class ImmergasClimate(CoordinatorEntity, ClimateEntity):
     """Termostato Immergas Smartech Plus."""
 
     _attr_has_entity_name         = True
-    _attr_temperature_unit        = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes              = [HVACMode.HEAT, HVACMode.AUTO]
     _attr_supported_features      = (
         ClimateEntityFeature.TARGET_TEMPERATURE |
@@ -77,7 +89,7 @@ class ImmergasClimate(CoordinatorEntity, ClimateEntity):
     _attr_max_temp                = 30.0
     _attr_target_temperature_step = 0.5
 
-    def __init__(self, coordinator, client):
+    def __init__(self, coordinator: ImmergasCoordinator, client, gateway_id: str):
         super().__init__(coordinator)
         self._client      = client
         self._device_name = coordinator.device_name
@@ -89,21 +101,30 @@ class ImmergasClimate(CoordinatorEntity, ClimateEntity):
             if self._device_n == 0
             else f"immergas_{self._thing_id}_{self._device_n}"
         )
-        self._attr_device_info = {
-            "identifiers":  {(DOMAIN, f"{self._thing_id}_{self._device_n}")},
-            "name":         self._device_name,
-            "manufacturer": "Immergas",
-            "model":        "Smartech Plus",
-            "via_device":   (DOMAIN, self._thing_id),
-        }
+        if "via_device_id" in dr.DeviceInfo.__annotations__:
+            gateway_link = {"via_device_id": gateway_id}
+        else:
+            gateway_link = {"via_device": (DOMAIN, self._thing_id)}
+        self._attr_device_info = dr.DeviceInfo(
+            identifiers={(DOMAIN, f"{self._thing_id}_{self._device_n}")},
+            name=self._device_name,
+            manufacturer="Immergas",
+            model="Smartech Plus",
+            **gateway_link,
+        )
 
     @property
-    def current_temperature(self):
+    def native_current_temperature(self) -> float | None:
         return self.coordinator.data.get("current_temp")
 
     @property
-    def target_temperature(self):
+    def native_target_temperature(self) -> float | None:
         return self.coordinator.data.get("setpoint")
+
+    if not hasattr(ClimateEntity, "native_temperature_unit"):
+        _attr_temperature_unit = _attr_native_temperature_unit
+        current_temperature = native_current_temperature
+        target_temperature = native_target_temperature
 
     @property
     def hvac_mode(self):
